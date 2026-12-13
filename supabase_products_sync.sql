@@ -83,9 +83,15 @@ CREATE POLICY "Allow all on stock_logs" ON public.stock_logs
 DO $$
 DECLARE
     id_type TEXT;
+    seq_name TEXT;
+    has_default BOOLEAN;
+    next_id BIGINT;
     rec RECORD;
 BEGIN
-    SELECT data_type INTO id_type
+    SELECT
+        data_type,
+        (column_default IS NOT NULL OR is_identity = 'YES')
+    INTO id_type, has_default
     FROM information_schema.columns
     WHERE table_schema = 'public'
       AND table_name = 'products'
@@ -188,7 +194,18 @@ BEGIN
             image_url = EXCLUDED.image_url,
             updated_at = NOW();
     ELSE
-        -- Jika tabel lama menggunakan id UUID / BIGINT / SERIAL
+        -- Tabel menggunakan id int8 (bigint) / integer / uuid
+        -- Sinkronkan sequence auto-increment agar tidak bentrok dengan ID 1, 2, 3 yang sudah ada
+        IF id_type IN ('bigint', 'integer', 'smallint') THEN
+            seq_name := pg_get_serial_sequence('public.products', 'id');
+            IF seq_name IS NOT NULL THEN
+                EXECUTE format(
+                    'SELECT setval(%L, COALESCE((SELECT MAX(id) FROM public.products), 0) + 1, false)',
+                    seq_name
+                );
+            END IF;
+        END IF;
+
         FOR rec IN SELECT * FROM _seed_products LOOP
             UPDATE public.products
             SET
@@ -204,8 +221,14 @@ BEGIN
             WHERE code = rec.code OR LOWER(TRIM(name)) = LOWER(TRIM(rec.name));
 
             IF NOT FOUND THEN
-                INSERT INTO public.products (code, name, price, cost_price, category, catalog_category, description, stock, sold_count, image_url)
-                VALUES (rec.code, rec.name, rec.price, rec.cost_price, rec.category, rec.catalog_category, rec.description, rec.stock, rec.sold_count, rec.image_url);
+                IF has_default THEN
+                    INSERT INTO public.products (code, name, price, cost_price, category, catalog_category, description, stock, sold_count, image_url)
+                    VALUES (rec.code, rec.name, rec.price, rec.cost_price, rec.category, rec.catalog_category, rec.description, rec.stock, rec.sold_count, rec.image_url);
+                ELSE
+                    EXECUTE 'SELECT COALESCE(MAX(id), 0) + 1 FROM public.products' INTO next_id;
+                    EXECUTE 'INSERT INTO public.products (id, code, name, price, cost_price, category, catalog_category, description, stock, sold_count, image_url) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)'
+                    USING next_id, rec.code, rec.name, rec.price, rec.cost_price, rec.category, rec.catalog_category, rec.description, rec.stock, rec.sold_count, rec.image_url;
+                END IF;
             END IF;
         END LOOP;
     END IF;

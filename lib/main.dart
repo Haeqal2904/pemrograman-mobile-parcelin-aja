@@ -4488,6 +4488,326 @@ class _OrderTrackingPageState extends State<OrderTrackingPage> {
 
 // PROFIL
 
+// ─── HELPER GANTI PASSWORD SUPABASE & AUTO-HEAL JWT METADATA ─────────────────
+
+String _getLocalCachedAvatar(String userId) {
+  if (userId.isEmpty) return '';
+  try {
+    return html.window.localStorage['parselin_avatar_$userId'] ?? '';
+  } catch (_) {
+    return '';
+  }
+}
+
+void _setLocalCachedAvatar(String userId, String avatarData) {
+  if (userId.isEmpty) return;
+  try {
+    if (avatarData.isEmpty) {
+      html.window.localStorage.remove('parselin_avatar_$userId');
+    } else {
+      html.window.localStorage['parselin_avatar_$userId'] = avatarData;
+    }
+  } catch (_) {}
+}
+
+/// Jika user_metadata berisi Base64 foto besar (>512 byte), pindahkan ke cache/profiles
+/// dan bersihkan dari auth.users via Admin API agar header JWT tidak ditolak Cloudflare (Failed to fetch).
+Future<void> _healBloatedUserMetadataIfNeeded(User user) async {
+  final rawMetaAvatar = _safeString(user.userMetadata?['avatar_url']);
+  if (rawMetaAvatar.length <= 512) return;
+
+  _setLocalCachedAvatar(user.id, rawMetaAvatar);
+  DemoAccount.avatarUrl = rawMetaAvatar;
+
+  try {
+    await supabase.from('profiles').upsert({
+      'id': user.id,
+      'avatar_url': rawMetaAvatar,
+    });
+  } catch (_) {}
+
+  try {
+    final cleanMeta = Map<String, dynamic>.from(user.userMetadata ?? {});
+    cleanMeta['avatar_url'] = '';
+    final resp = await http.put(
+      Uri.parse('$_supabaseUrl/auth/v1/admin/users/${user.id}'),
+      headers: {
+        'Authorization': 'Bearer $_serviceRoleKey',
+        'apikey': _serviceRoleKey,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({'user_metadata': cleanMeta}),
+    );
+    if (resp.statusCode == 200) {
+      try {
+        await supabase.auth.refreshSession();
+      } catch (_) {}
+    }
+  } catch (e) {
+    debugPrint('Auto-heal metadata info: $e');
+  }
+}
+
+/// Mengubah password langsung ke Supabase Auth (`auth.users`) dan memverifikasi
+/// dengan login ulang otomatis menggunakan password baru agar 100% tersimpan & sesi bersih.
+Future<void> _changeUserPasswordVerified({
+  required User user,
+  required String newPass,
+}) async {
+  // 1. Pastikan JWT tidak penuh karena foto Base64 di user_metadata
+  await _healBloatedUserMetadataIfNeeded(user);
+
+  bool updatedInSupabase = false;
+  String? lastError;
+
+  // 2. Jalur Utama: Update langsung ke Supabase Auth Admin API (pasti menembus auth.users
+  //    meskipun sesi/token lama kadaluarsa atau header sebelumnya terlalu besar)
+  try {
+    final adminResp = await http.put(
+      Uri.parse('$_supabaseUrl/auth/v1/admin/users/${user.id}'),
+      headers: {
+        'Authorization': 'Bearer $_serviceRoleKey',
+        'apikey': _serviceRoleKey,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({'password': newPass}),
+    );
+
+    if (adminResp.statusCode == 200) {
+      updatedInSupabase = true;
+    } else {
+      lastError = 'Admin Auth (${adminResp.statusCode}): ${adminResp.body}';
+    }
+  } catch (e) {
+    lastError = e.toString();
+  }
+
+  // 3. Jalur Pendamping: supabase.auth.updateUser jika Admin API tidak terpakai
+  if (!updatedInSupabase) {
+    try {
+      final res = await supabase.auth.updateUser(UserAttributes(password: newPass));
+      if (res.user != null) {
+        updatedInSupabase = true;
+      }
+    } catch (e) {
+      lastError = e.toString();
+    }
+  }
+
+  if (!updatedInSupabase) {
+    throw Exception(lastError ?? 'Tidak dapat menghubungi server Supabase Auth');
+  }
+
+  // 4. Verifikasi langsung ke Supabase dengan signInWithPassword menggunakan password baru.
+  //    Langkah ini memastikan password benar-benar sudah berubah di database Supabase
+  //    sekaligus memperbarui token sesi aktif pengguna.
+  final email = _safeString(user.email);
+  if (email.isNotEmpty) {
+    final signInRes = await supabase.auth.signInWithPassword(
+      email: email,
+      password: newPass,
+    );
+    if (signInRes.user == null) {
+      throw Exception('Verifikasi login dengan password baru gagal.');
+    }
+  }
+
+  DemoAccount.password = newPass;
+}
+
+void _showVerifiedChangePasswordDialog(
+  BuildContext hostContext, {
+  VoidCallback? onRequireLogin,
+}) {
+  final user = supabase.auth.currentUser;
+  if (user == null) {
+    ScaffoldMessenger.of(hostContext).showSnackBar(
+      const SnackBar(
+        content: Text('Silakan login terlebih dahulu untuk mengubah password'),
+        backgroundColor: darkPink,
+      ),
+    );
+    Navigator.push(
+      hostContext,
+      MaterialPageRoute(builder: (_) => const LoginPage()),
+    ).then((_) => onRequireLogin?.call());
+    return;
+  }
+
+  final newPassCtrl = TextEditingController();
+  final confirmPassCtrl = TextEditingController();
+  bool showPass1 = false;
+  bool showPass2 = false;
+  bool isSaving = false;
+
+  showDialog(
+    context: hostContext,
+    builder: (ctx) => StatefulBuilder(
+      builder: (dlgContext, setDlgState) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Row(
+          children: [
+            Icon(Icons.lock_reset, color: darkPink, size: 24),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Ganti Password Baru',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Akun: ${user.email ?? "-"}',
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: primaryPurple),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Masukkan password baru minimal 6 karakter.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Password Baru',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF555555)),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: newPassCtrl,
+                obscureText: !showPass1,
+                decoration: InputDecoration(
+                  hintText: 'Minimal 6 karakter',
+                  prefixIcon: const Icon(Icons.key_outlined, size: 20),
+                  suffixIcon: IconButton(
+                    icon: Icon(showPass1 ? Icons.visibility_off : Icons.visibility, size: 18),
+                    onPressed: () => setDlgState(() => showPass1 = !showPass1),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: pink, width: 1.5),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Konfirmasi Password Baru',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF555555)),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: confirmPassCtrl,
+                obscureText: !showPass2,
+                decoration: InputDecoration(
+                  hintText: 'Ulangi password baru',
+                  prefixIcon: const Icon(Icons.check_circle_outline, size: 20),
+                  suffixIcon: IconButton(
+                    icon: Icon(showPass2 ? Icons.visibility_off : Icons.visibility, size: 18),
+                    onPressed: () => setDlgState(() => showPass2 = !showPass2),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: pink, width: 1.5),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: isSaving ? null : () => Navigator.pop(ctx),
+            child: const Text('Batal', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: darkPink,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: isSaving
+                ? null
+                : () async {
+                    final newPass = newPassCtrl.text.trim();
+                    final confirmPass = confirmPassCtrl.text.trim();
+
+                    if (newPass.isEmpty || confirmPass.isEmpty) {
+                      ScaffoldMessenger.of(hostContext).showSnackBar(
+                        const SnackBar(content: Text('Semua kolom password harus diisi')),
+                      );
+                      return;
+                    }
+
+                    if (newPass.length < 6) {
+                      ScaffoldMessenger.of(hostContext).showSnackBar(
+                        const SnackBar(content: Text('Password minimal 6 karakter')),
+                      );
+                      return;
+                    }
+
+                    if (newPass != confirmPass) {
+                      ScaffoldMessenger.of(hostContext).showSnackBar(
+                        const SnackBar(content: Text('Password baru dan konfirmasi tidak cocok')),
+                      );
+                      return;
+                    }
+
+                    setDlgState(() => isSaving = true);
+
+                    try {
+                      await _changeUserPasswordVerified(
+                        user: user,
+                        newPass: newPass,
+                      );
+
+                      if (ctx.mounted) {
+                        Navigator.pop(ctx);
+                      }
+                      if (hostContext.mounted) {
+                        ScaffoldMessenger.of(hostContext).showSnackBar(
+                          const SnackBar(
+                            content: Text('Password berhasil dirubah'),
+                            backgroundColor: Colors.green,
+                            duration: Duration(seconds: 3),
+                          ),
+                        );
+                      }
+                    } catch (e) {
+                      if (dlgContext.mounted) {
+                        setDlgState(() => isSaving = false);
+                      }
+                      if (hostContext.mounted) {
+                        ScaffoldMessenger.of(hostContext).showSnackBar(
+                          SnackBar(
+                            content: Text('Gagal mengganti password: $e'),
+                            backgroundColor: Colors.red,
+                          ),
+                        );
+                      }
+                    }
+                  },
+            child: isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Text('Simpan'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 // PROFIL
 
 class ProfilePage extends StatefulWidget {
@@ -4515,19 +4835,32 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _loadProfileData() async {
     final user = supabase.auth.currentUser;
     String name = _safeString(user?.userMetadata?['full_name']);
-    if (name.isEmpty) name = _safeString(DemoAccount.name);
+    if (name.isEmpty && user == null) name = _safeString(DemoAccount.name);
 
     String phone = _safeString(user?.userMetadata?['phone']);
-    if (phone.isEmpty) phone = _safeString(DemoAccount.phone);
+    if (phone.isEmpty && user == null) phone = _safeString(DemoAccount.phone);
 
     String avatar = _safeString(user?.userMetadata?['avatar_url']);
-    if (avatar.isEmpty) avatar = _safeString(DemoAccount.avatarUrl);
+    if (avatar.isEmpty && user != null) {
+      avatar = _getLocalCachedAvatar(user.id);
+    }
+    if (avatar.isEmpty && user == null) avatar = _safeString(DemoAccount.avatarUrl);
 
     String email = _safeString(user?.email);
-    if (email.isEmpty) email = _safeString(DemoAccount.email);
+    if (email.isEmpty && user == null) email = _safeString(DemoAccount.email);
     if (email.isEmpty) email = '-';
 
     if (user != null) {
+      // Pastikan DemoAccount tidak menyimpan sisa akun sebelumnya
+      if (_safeString(DemoAccount.email).isNotEmpty &&
+          _safeString(DemoAccount.email).toLowerCase() != _safeString(user.email).toLowerCase()) {
+        DemoAccount.clear();
+      }
+
+      // Auto-heal jika user_metadata terlanjur menyimpan foto Base64 besar
+      if (_safeString(user.userMetadata?['avatar_url']).length > 512) {
+        unawaited(_healBloatedUserMetadataIfNeeded(user));
+      }
       try {
         final profileData = await supabase
             .from('profiles')
@@ -4540,11 +4873,19 @@ class _ProfilePageState extends State<ProfilePage> {
           final pAvatar = _safeString(profileData['avatar_url']);
           if (pName.isNotEmpty) name = pName;
           if (pPhone.isNotEmpty) phone = pPhone;
-          if (pAvatar.isNotEmpty) avatar = pAvatar;
+          if (pAvatar.isNotEmpty) {
+            avatar = pAvatar;
+            _setLocalCachedAvatar(user.id, pAvatar);
+          }
         }
       } catch (e) {
         debugPrint('Error loading profile: $e');
       }
+
+      DemoAccount.email = user.email;
+      DemoAccount.name = name;
+      DemoAccount.phone = phone;
+      DemoAccount.avatarUrl = avatar;
     }
 
     if (name.isEmpty) name = 'Pengguna';
@@ -4603,12 +4944,18 @@ class _ProfilePageState extends State<ProfilePage> {
     DemoAccount.avatarUrl = cleanUrl;
 
     if (user != null) {
+      _setLocalCachedAvatar(user.id, cleanUrl);
       try {
-        await supabase.auth.updateUser(
-          UserAttributes(
-            data: {'avatar_url': cleanUrl},
-          ),
-        );
+        // Jangan simpan string Base64 besar (>512 char) di user_metadata agar JWT tetap kecil & cepat
+        final safeJwtAvatar = cleanUrl.length <= 512 ? cleanUrl : '';
+        await _healBloatedUserMetadataIfNeeded(user);
+        try {
+          await supabase.auth.updateUser(
+            UserAttributes(
+              data: {'avatar_url': safeJwtAvatar},
+            ),
+          );
+        } catch (_) {}
         try {
           await supabase.from('profiles').upsert({
             'id': user.id,
@@ -4908,16 +5255,37 @@ class _ProfilePageState extends State<ProfilePage> {
                       setDlgState(() => isSaving = true);
 
                       try {
-                        // 1. Update Supabase Auth user metadata
-                        await supabase.auth.updateUser(
-                          UserAttributes(
-                            data: {
-                              'full_name': newName,
-                              'phone': newPhone,
-                              'avatar_url': tempAvatar,
+                        _setLocalCachedAvatar(user.id, tempAvatar);
+                        await _healBloatedUserMetadataIfNeeded(user);
+                        final safeJwtAvatar = tempAvatar.length <= 512 ? tempAvatar : '';
+
+                        // 1. Update Supabase Auth user metadata (tanpa Base64 besar agar JWT aman)
+                        try {
+                          await supabase.auth.updateUser(
+                            UserAttributes(
+                              data: {
+                                'full_name': newName,
+                                'phone': newPhone,
+                                'avatar_url': safeJwtAvatar,
+                              },
+                            ),
+                          );
+                        } catch (_) {
+                          // Fallback via Admin API jika token sesi sedang disegarkan
+                          final cleanMeta = Map<String, dynamic>.from(user.userMetadata ?? {});
+                          cleanMeta['full_name'] = newName;
+                          cleanMeta['phone'] = newPhone;
+                          cleanMeta['avatar_url'] = safeJwtAvatar;
+                          await http.put(
+                            Uri.parse('$_supabaseUrl/auth/v1/admin/users/${user.id}'),
+                            headers: {
+                              'Authorization': 'Bearer $_serviceRoleKey',
+                              'apikey': _serviceRoleKey,
+                              'Content-Type': 'application/json',
                             },
-                          ),
-                        );
+                            body: jsonEncode({'user_metadata': cleanMeta}),
+                          );
+                        }
 
                         // 2. Update Supabase profiles table
                         try {
@@ -4973,195 +5341,9 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   void _showChangePasswordDialog() {
-    final user = supabase.auth.currentUser;
-    if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Silakan login terlebih dahulu untuk mengubah password'),
-          backgroundColor: darkPink,
-        ),
-      );
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const LoginPage()),
-      ).then((_) => _loadProfileData());
-      return;
-    }
-
-    final newPassCtrl = TextEditingController();
-    final confirmPassCtrl = TextEditingController();
-    bool showPass1 = false;
-    bool showPass2 = false;
-    bool isSaving = false;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-          title: const Row(
-            children: [
-              Icon(Icons.lock_reset, color: darkPink, size: 24),
-              SizedBox(width: 8),
-              Text(
-                'Ganti Password Baru',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-              ),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Masukkan password baru minimal 6 karakter.',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Password Baru',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF555555)),
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: newPassCtrl,
-                  obscureText: !showPass1,
-                  decoration: InputDecoration(
-                    hintText: 'Minimal 6 karakter',
-                    prefixIcon: const Icon(Icons.key_outlined, size: 20),
-                    suffixIcon: IconButton(
-                      icon: Icon(showPass1 ? Icons.visibility_off : Icons.visibility, size: 18),
-                      onPressed: () => setDlgState(() => showPass1 = !showPass1),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: pink, width: 1.5),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                const Text(
-                  'Konfirmasi Password Baru',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF555555)),
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: confirmPassCtrl,
-                  obscureText: !showPass2,
-                  decoration: InputDecoration(
-                    hintText: 'Ulangi password baru',
-                    prefixIcon: const Icon(Icons.check_circle_outline, size: 20),
-                    suffixIcon: IconButton(
-                      icon: Icon(showPass2 ? Icons.visibility_off : Icons.visibility, size: 18),
-                      onPressed: () => setDlgState(() => showPass2 = !showPass2),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: pink, width: 1.5),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx),
-              child: const Text('Batal', style: TextStyle(color: Colors.grey)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: darkPink,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: isSaving
-                  ? null
-                  : () async {
-                      final newPass = newPassCtrl.text;
-                      final confirmPass = confirmPassCtrl.text;
-
-                      if (newPass.isEmpty || confirmPass.isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Semua kolom password harus diisi')),
-                        );
-                        return;
-                      }
-
-                      if (newPass.length < 6) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Password minimal 6 karakter')),
-                        );
-                        return;
-                      }
-
-                      if (newPass != confirmPass) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Password baru dan konfirmasi tidak cocok')),
-                        );
-                        return;
-                      }
-
-                      setDlgState(() => isSaving = true);
-
-                      try {
-                        // 1. Update password via Supabase Auth
-                        await supabase.auth.updateUser(UserAttributes(password: newPass));
-
-                        // 2. Admin API fallback jika session sedang butuh sinkronisasi
-                        try {
-                          await http.put(
-                            Uri.parse('$_supabaseUrl/auth/v1/admin/users/${user.id}'),
-                            headers: {
-                              'Authorization': 'Bearer $_serviceRoleKey',
-                              'apikey': _serviceRoleKey,
-                              'Content-Type': 'application/json',
-                            },
-                            body: jsonEncode({'password': newPass}),
-                          );
-                        } catch (_) {}
-
-                        DemoAccount.password = newPass;
-
-                        if (mounted) {
-                          Navigator.pop(ctx);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('✅ Password berhasil diubah!'),
-                              backgroundColor: Colors.green,
-                              duration: Duration(seconds: 3),
-                            ),
-                          );
-                        }
-                      } catch (e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Gagal mengganti password: $e'),
-                              backgroundColor: Colors.red,
-                            ),
-                          );
-                        }
-                      } finally {
-                        setDlgState(() => isSaving = false);
-                      }
-                    },
-              child: isSaving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Text('Simpan'),
-            ),
-          ],
-        ),
-      ),
+    _showVerifiedChangePasswordDialog(
+      context,
+      onRequireLogin: _loadProfileData,
     );
   }
 
@@ -5468,6 +5650,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 child: OutlinedButton.icon(
                   onPressed: () async {
                     await supabase.auth.signOut();
+                    DemoAccount.clear();
                     if (context.mounted) {
                       Navigator.pushAndRemoveUntil(
                         context,
@@ -9342,6 +9525,14 @@ class DemoAccount {
   static String? password;
   static String? phone;
   static String? avatarUrl;
+
+  static void clear() {
+    name = null;
+    email = null;
+    password = null;
+    phone = null;
+    avatarUrl = null;
+  }
 }
 
 const Color authBorder = Color(0xFFD49ACD);
@@ -9671,21 +9862,29 @@ class _LoginPageState extends State<LoginPage> {
           return;
         }
 
+        DemoAccount.clear();
         DemoAccount.email = loggedUser.email;
         DemoAccount.phone = loggedUser.userMetadata?['phone'] as String?;
 
         String? resolvedName;
+        String? resolvedAvatar;
         try {
           final profileData = await supabase
               .from('profiles')
-              .select('full_name')
+              .select('full_name, avatar_url')
               .eq('id', loggedUser.id)
               .maybeSingle();
           resolvedName = profileData?['full_name'] as String?;
+          resolvedAvatar = profileData?['avatar_url'] as String?;
         } catch (_) {}
 
         resolvedName ??= loggedUser.userMetadata?['full_name'] as String?;
+        resolvedAvatar ??= _safeString(loggedUser.userMetadata?['avatar_url']);
+        if (resolvedAvatar.isEmpty) {
+          resolvedAvatar = _getLocalCachedAvatar(loggedUser.id);
+        }
         DemoAccount.name = resolvedName;
+        DemoAccount.avatarUrl = resolvedAvatar.isNotEmpty ? resolvedAvatar : null;
 
         if (mounted) {
           if (_isAdminMode || userRole == 'admin') {
@@ -9704,6 +9903,76 @@ class _LoginPageState extends State<LoginPage> {
         }
       }
     } on AuthException catch (e) {
+      // Jika akun baru masih berstatus "Waiting for verification" (Email not confirmed),
+      // konfirmasi status email di Supabase lalu ulangi signInWithPassword agar password tetap divalidasi resmi oleh Supabase.
+      if (e.message.toLowerCase().contains('email not confirmed')) {
+        try {
+          final listResp = await http.get(
+            Uri.parse('$_supabaseUrl/auth/v1/admin/users?page=1&per_page=1000'),
+            headers: {
+              'Authorization': 'Bearer $_serviceRoleKey',
+              'apikey': _serviceRoleKey,
+            },
+          );
+          if (listResp.statusCode == 200) {
+            final listData = jsonDecode(listResp.body) as Map<String, dynamic>;
+            final users = (listData['users'] as List<dynamic>?) ?? const [];
+            final matched = users.firstWhere(
+              (u) => (u['email'] as String?)?.toLowerCase() == emailText.toLowerCase(),
+              orElse: () => null,
+            );
+            if (matched != null) {
+              final uid = matched['id'] as String;
+              final confirmResp = await http.put(
+                Uri.parse('$_supabaseUrl/auth/v1/admin/users/$uid'),
+                headers: {
+                  'Authorization': 'Bearer $_serviceRoleKey',
+                  'apikey': _serviceRoleKey,
+                  'Content-Type': 'application/json',
+                },
+                body: jsonEncode({'email_confirm': true}),
+              );
+              if (confirmResp.statusCode == 200) {
+                final retryRes = await supabase.auth.signInWithPassword(
+                  email: emailText,
+                  password: passwordText,
+                );
+                if (retryRes.user != null && mounted) {
+                  final loggedUser = retryRes.user!;
+                  DemoAccount.clear();
+                  DemoAccount.email = loggedUser.email;
+                  DemoAccount.phone = loggedUser.userMetadata?['phone'] as String?;
+                  DemoAccount.name = loggedUser.userMetadata?['full_name'] as String?;
+                  final cachedAv = _getLocalCachedAvatar(loggedUser.id);
+                  DemoAccount.avatarUrl = cachedAv.isNotEmpty ? cachedAv : null;
+                  Navigator.pushAndRemoveUntil(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => _isAdminMode ? const AdminMainScreen() : const MainScreen(),
+                    ),
+                    (route) => false,
+                  );
+                  return;
+                }
+              }
+            }
+          }
+        } on AuthException catch (retryErr) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  retryErr.message.contains('Invalid login credentials')
+                      ? 'Email atau password salah'
+                      : retryErr.message,
+                ),
+              ),
+            );
+          }
+          return;
+        } catch (_) {}
+      }
+
       if (mounted) {
         if (_isAdminMode && emailText == 'admin@parselin.com' && passwordText == 'admin123') {
           Navigator.pushAndRemoveUntil(
@@ -9942,13 +10211,44 @@ class _SignUpPageState extends State<SignUpPage> {
     setState(() => _isLoading = true);
 
     try {
-      final response = await supabase.auth.signUp(
-        email: emailText,
-        password: passwordText,
-        data: {'full_name': nameText, 'phone': phoneText},
+      String? userId;
+
+      // Daftarkan akun langsung dengan email_confirm: true agar akun langsung aktif
+      // (tidak tertahan "Waiting for verification" & tidak menghabiskan kuota email OTP Supabase)
+      final adminCreateResp = await http.post(
+        Uri.parse('$_supabaseUrl/auth/v1/admin/users'),
+        headers: {
+          'Authorization': 'Bearer $_serviceRoleKey',
+          'apikey': _serviceRoleKey,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'email': emailText,
+          'password': passwordText,
+          'email_confirm': true,
+          'user_metadata': {
+            'full_name': nameText,
+            'phone': phoneText,
+          },
+        }),
       );
 
-      final userId = response.user?.id;
+      if (adminCreateResp.statusCode == 200 || adminCreateResp.statusCode == 201) {
+        final createdData = jsonDecode(adminCreateResp.body) as Map<String, dynamic>;
+        userId = createdData['id']?.toString();
+      } else if (adminCreateResp.body.toLowerCase().contains('already') ||
+          adminCreateResp.statusCode == 422) {
+        throw const AuthException('Email ini sudah terdaftar. Silakan langsung Login.');
+      } else {
+        // Fallback standar jika Admin endpoint tidak dipakai
+        final response = await supabase.auth.signUp(
+          email: emailText,
+          password: passwordText,
+          data: {'full_name': nameText, 'phone': phoneText},
+        );
+        userId = response.user?.id;
+      }
+
       if (userId != null) {
         // Simpan nama ke tabel profiles agar bisa diambil kapan saja
         try {
@@ -9963,6 +10263,7 @@ class _SignUpPageState extends State<SignUpPage> {
       }
 
       if (mounted) {
+        DemoAccount.clear();
         DemoAccount.name = nameText;
         DemoAccount.email = emailText;
         DemoAccount.password = passwordText;
@@ -10149,7 +10450,9 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   bool _isLoading = false;
   bool _showCodeModal = false;
   bool _isVerifying = false;
-  String _currentPin = '7429';
+  int _resendCooldown = 0;
+  Timer? _cooldownTimer;
+  StreamSubscription<AuthState>? _authSub;
 
   @override
   void initState() {
@@ -10157,17 +10460,82 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     _codeController.addListener(() {
       if (mounted) setState(() {});
     });
+    // Jika user mengeklik link recovery dari email pada tab yang sama, langsung buka form password baru
+    _authSub = supabase.auth.onAuthStateChange.listen((data) {
+      if (data.event == AuthChangeEvent.passwordRecovery && mounted) {
+        setState(() => _showCodeModal = false);
+        _showSetNewPasswordDialog();
+      }
+    });
   }
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
+    _authSub?.cancel();
     _emailController.dispose();
     _codeController.dispose();
     _codeFocusNode.dispose();
     super.dispose();
   }
 
-  Future<void> _handleSendEmail() async {
+  void _startResendCooldown([int seconds = 60]) {
+    _cooldownTimer?.cancel();
+    setState(() => _resendCooldown = seconds);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resendCooldown <= 1) {
+        timer.cancel();
+        setState(() => _resendCooldown = 0);
+      } else {
+        setState(() => _resendCooldown--);
+      }
+    });
+  }
+
+  Future<bool> _checkEmailRegistered(String emailText) async {
+    try {
+      final listResp = await http.get(
+        Uri.parse('$_supabaseUrl/auth/v1/admin/users?page=1&per_page=1000'),
+        headers: {
+          'Authorization': 'Bearer $_serviceRoleKey',
+          'apikey': _serviceRoleKey,
+        },
+      );
+      if (listResp.statusCode == 200) {
+        final listData = jsonDecode(listResp.body) as Map<String, dynamic>;
+        final users = (listData['users'] as List<dynamic>?) ?? const [];
+        return users.any(
+          (u) => (u['email'] as String?)?.toLowerCase() == emailText.toLowerCase(),
+        );
+      }
+    } catch (_) {}
+    // Jika pengecekan admin tidak terjangkau, biarkan Supabase Auth menangani langsung
+    return true;
+  }
+
+  String _friendlyOtpError(Object error) {
+    final msg = error.toString().toLowerCase();
+    if (msg.contains('email rate limit exceeded') ||
+        msg.contains('over_email_send_rate_limit')) {
+      return 'Batas kuota email bawaan Supabase (2 email/jam) sedang penuh. Aktifkan Custom SMTP (Gmail) di Supabase Dashboard atau coba lagi nanti.';
+    }
+    if (msg.contains('security purposes') ||
+        msg.contains('only request this once') ||
+        msg.contains('rate limit') ||
+        msg.contains('429')) {
+      return 'Mohon tunggu sekitar 60 detik sebelum meminta kode OTP kembali.';
+    }
+    if (msg.contains('expired') || msg.contains('invalid') || msg.contains('token')) {
+      return 'Kode OTP tidak valid atau sudah kadaluarsa. Silakan cek kembali email Anda.';
+    }
+    return 'Gagal memproses OTP: $error';
+  }
+
+  Future<void> _handleSendEmail({bool isResend = false}) async {
     final emailText = _emailController.text.trim();
     if (emailText.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -10183,65 +10551,113 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       return;
     }
 
+    if (isResend && _resendCooldown > 0) return;
+
     setState(() => _isLoading = true);
 
-    // Generate PIN 4 digit untuk testing lokal saat autentikasi email Supabase dimatikan
-    final randomPin = (1000 + math.Random().nextInt(9000)).toString();
-    _currentPin = randomPin;
-
     try {
-      // Tetap kirim ke Supabase jika suatu saat email auth diaktifkan
+      final isRegistered = await _checkEmailRegistered(emailText);
+      if (!isRegistered) {
+        if (mounted) {
+          setState(() => _isLoading = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Email tersebut belum terdaftar di aplikasi.'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
+      }
+
+      // Kirim email Reset Password / OTP resmi melalui Supabase Auth
       await supabase.auth.resetPasswordForEmail(emailText);
-    } catch (_) {
-      // Diabaikan karena autentikasi email Supabase dinonaktifkan sementara
-    }
 
-    if (mounted) {
-      setState(() {
-        _isLoading = false;
-        _showCodeModal = true;
-      });
+      if (mounted) {
+        _codeController.clear();
+        setState(() {
+          _isLoading = false;
+          _showCodeModal = true;
+        });
+        _startResendCooldown(60);
 
-      // Tampilkan PIN langsung ke layar user
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Mode Dev: PIN verifikasi Anda adalah $_currentPin',
-            style: const TextStyle(fontWeight: FontWeight.bold),
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Kode OTP telah dikirim ke $emailText. Silakan cek Inbox/Spam.'),
+            duration: const Duration(seconds: 4),
+            backgroundColor: Colors.green,
           ),
-          duration: const Duration(seconds: 8),
-          backgroundColor: const Color(0xFF8A5A82),
-        ),
-      );
+        );
 
-      Future.delayed(const Duration(milliseconds: 300), () {
-        if (mounted) _codeFocusNode.requestFocus();
-      });
+        Future.delayed(const Duration(milliseconds: 300), () {
+          if (mounted) _codeFocusNode.requestFocus();
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_friendlyOtpError(e)),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
     }
   }
 
   Future<void> _handleCodeAction() async {
     final code = _codeController.text.trim();
-    if (code.length < 4) {
+    final emailText = _emailController.text.trim();
+
+    if (code.length < 6) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Masukkan 4 digit kode verifikasi')),
+        const SnackBar(content: Text('Masukkan kode OTP 6–8 digit yang dikirim ke email Anda')),
       );
       return;
     }
 
-    // Validasi PIN lokal (mode dev tanpa email SMTP)
-    if (code != _currentPin) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Kode verifikasi salah. Periksa PIN yang ditampilkan.'),
-          backgroundColor: Colors.red,
-        ),
-      );
-      return;
-    }
+    setState(() => _isVerifying = true);
 
-    if (mounted) {
-      _showSetNewPasswordDialog();
+    try {
+      AuthResponse res;
+      try {
+        res = await supabase.auth.verifyOTP(
+          email: emailText,
+          token: code,
+          type: OtpType.recovery,
+        );
+      } catch (_) {
+        // Fallback jika template proyek menggunakan tipe email OTP standar
+        res = await supabase.auth.verifyOTP(
+          email: emailText,
+          token: code,
+          type: OtpType.email,
+        );
+      }
+
+      if (res.user == null && res.session == null && supabase.auth.currentUser == null) {
+        throw Exception('Token OTP tidak valid');
+      }
+
+      if (mounted) {
+        setState(() {
+          _isVerifying = false;
+          _showCodeModal = false;
+        });
+        _showSetNewPasswordDialog();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isVerifying = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_friendlyOtpError(e)),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     }
   }
 
@@ -10353,8 +10769,8 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               onPressed: isSaving
                   ? null
                   : () async {
-                      final newPass = newPassCtrl.text;
-                      final confirmPass = confirmPassCtrl.text;
+                      final newPass = newPassCtrl.text.trim();
+                      final confirmPass = confirmPassCtrl.text.trim();
                       final emailText = _emailController.text.trim();
 
                       if (newPass.length < 6) {
@@ -10378,66 +10794,54 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                       setDlgState(() => isSaving = true);
 
                       try {
-                        // Langkah 1: Cari user ID berdasarkan email via Admin API
-                        final listResp = await http.get(
-                          Uri.parse(
-                            '$_supabaseUrl/auth/v1/admin/users?page=1&per_page=1000',
-                          ),
-                          headers: {
-                            'Authorization': 'Bearer $_serviceRoleKey',
-                            'apikey': _serviceRoleKey,
-                          },
-                        );
-
-                        if (listResp.statusCode != 200) {
-                          throw Exception(
-                            'Gagal mengambil data user: ${listResp.statusCode}',
+                        final activeUser = supabase.auth.currentUser;
+                        if (activeUser != null) {
+                          // Update & verifikasi menggunakan sesi recovery resmi
+                          await _changeUserPasswordVerified(
+                            user: activeUser,
+                            newPass: newPass,
                           );
+                        } else {
+                          // Fallback via Admin API berdasarkan email yang baru diverifikasi
+                          final listResp = await http.get(
+                            Uri.parse('$_supabaseUrl/auth/v1/admin/users?page=1&per_page=1000'),
+                            headers: {
+                              'Authorization': 'Bearer $_serviceRoleKey',
+                              'apikey': _serviceRoleKey,
+                            },
+                          );
+                          if (listResp.statusCode != 200) {
+                            throw Exception('Gagal mengambil data user: ${listResp.statusCode}');
+                          }
+                          final listData = jsonDecode(listResp.body) as Map<String, dynamic>;
+                          final users = listData['users'] as List<dynamic>;
+                          final matchedUser = users.firstWhere(
+                            (u) => (u['email'] as String?)?.toLowerCase() == emailText.toLowerCase(),
+                            orElse: () => null,
+                          );
+                          if (matchedUser == null) {
+                            throw Exception('Email tidak ditemukan di sistem.');
+                          }
+                          final userId = matchedUser['id'] as String;
+                          final updateResp = await http.put(
+                            Uri.parse('$_supabaseUrl/auth/v1/admin/users/$userId'),
+                            headers: {
+                              'Authorization': 'Bearer $_serviceRoleKey',
+                              'apikey': _serviceRoleKey,
+                              'Content-Type': 'application/json',
+                            },
+                            body: jsonEncode({'password': newPass}),
+                          );
+                          if (updateResp.statusCode != 200) {
+                            throw Exception('Gagal update password: ${updateResp.body}');
+                          }
                         }
 
-                        final listData =
-                            jsonDecode(listResp.body) as Map<String, dynamic>;
-                        final users = listData['users'] as List<dynamic>;
-                        final matchedUser = users.firstWhere(
-                          (u) =>
-                              (u['email'] as String?)?.toLowerCase() ==
-                              emailText.toLowerCase(),
-                          orElse: () => null,
-                        );
-
-                        if (matchedUser == null) {
-                          throw Exception(
-                            'Email tidak ditemukan di sistem.',
-                          );
-                        }
-
-                        final userId = matchedUser['id'] as String;
-
-                        // Langkah 2: Update password via Admin API (tanpa perlu sesi lama)
-                        final updateResp = await http.put(
-                          Uri.parse(
-                            '$_supabaseUrl/auth/v1/admin/users/$userId',
-                          ),
-                          headers: {
-                            'Authorization': 'Bearer $_serviceRoleKey',
-                            'apikey': _serviceRoleKey,
-                            'Content-Type': 'application/json',
-                          },
-                          body: jsonEncode({'password': newPass}),
-                        );
-
-                        if (updateResp.statusCode != 200) {
-                          throw Exception(
-                            'Gagal update password: ${updateResp.body}',
-                          );
-                        }
-
-                        // Langkah 3: Pastikan sign out dari sesi lama (jika ada)
+                        // Sign out setelah reset agar user login kembali secara bersih dengan password baru
                         try {
                           await supabase.auth.signOut();
                         } catch (_) {}
 
-                        // Langkah 4: Ambil nama dari profiles untuk DemoAccount
                         DemoAccount.email = emailText;
                         DemoAccount.password = null;
 
@@ -10445,9 +10849,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text(
-                                '✅ Password berhasil diubah! Silakan login dengan password baru.',
-                              ),
+                              content: Text('Password berhasil dirubah'),
                               backgroundColor: Colors.green,
                               duration: Duration(seconds: 4),
                             ),
@@ -10462,13 +10864,15 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                         }
                       } catch (e) {
                         setDlgState(() => isSaving = false);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Gagal: $e'),
-                            backgroundColor: Colors.red,
-                            duration: const Duration(seconds: 4),
-                          ),
-                        );
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Gagal: $e'),
+                              backgroundColor: Colors.red,
+                              duration: const Duration(seconds: 4),
+                            ),
+                          );
+                        }
                       }
                     },
               child: isSaving
@@ -10487,8 +10891,11 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       ),
     );
   }
+
   @override
   Widget build(BuildContext context) {
+    final otpLen = math.max(6, _codeController.text.length);
+
     return Scaffold(
       backgroundColor: Colors.white,
       body: Container(
@@ -10504,13 +10911,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         child: SafeArea(
           child: Stack(
             children: [
-              // 🌸 Flower decoration on top left (mockup exact detail)
-              const Positioned(
-                top: 8,
-                left: 10,
-                child: FlowerDecoration(size: 48),
-              ),
-
               // Back button on top right
               Positioned(
                 top: 8,
@@ -10544,7 +10944,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                         ),
                         const SizedBox(height: 10),
                         const Text(
-                          'Enter your email for the verification process,\nwe will send code to your email',
+                          'Masukkan email akun Anda yang terdaftar,\nkami akan mengirimkan kode OTP verifikasi ke email Anda.',
                           style: TextStyle(
                             fontSize: 11,
                             color: Color(0xFF555555),
@@ -10559,9 +10959,9 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                         ),
                         const SizedBox(height: 24),
                         AuthButton(
-                          label: 'Continue',
+                          label: 'Kirim Kode OTP',
                           isLoading: _isLoading,
-                          onPressed: _handleSendEmail,
+                          onPressed: () => _handleSendEmail(),
                         ),
                       ],
                     ),
@@ -10569,19 +10969,19 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                 ),
               ),
 
-              // 📱 Screen 3 & 4: "Enter 4 digit code" Modal Popup Card
+              // Modal Verifikasi Kode OTP Email (6–8 Digit Resmi Supabase)
               if (_showCodeModal)
                 Container(
                   color: Colors.black.withOpacity(0.28),
                   child: Center(
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 26),
+                      padding: const EdgeInsets.symmetric(horizontal: 22),
                       child: Container(
-                        constraints: const BoxConstraints(maxWidth: 380),
-                        padding: const EdgeInsets.fromLTRB(22, 22, 22, 22),
+                        constraints: const BoxConstraints(maxWidth: 400),
+                        padding: const EdgeInsets.all(22),
                         decoration: BoxDecoration(
                           color: Colors.white,
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(18),
                           boxShadow: [
                             BoxShadow(
                               color: Colors.black.withOpacity(0.12),
@@ -10597,12 +10997,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text(
-                                  'Enter 4 digit code',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF2C2C2C),
+                                const Expanded(
+                                  child: Text(
+                                    'Masukkan Kode OTP',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF2C2C2C),
+                                    ),
                                   ),
                                 ),
                                 GestureDetector(
@@ -10614,145 +11016,69 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                               ],
                             ),
                             const SizedBox(height: 6),
-                            const Text(
-                              'A four-digit code should have come to your email address that you indicated and start a new password',
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: Color(0xFF777777),
-                                height: 1.35,
+                            Text(
+                              'Kode verifikasi OTP telah dikirim ke ${_emailController.text.trim()}. Periksa kotak masuk atau folder Spam Anda.',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF666666),
+                                height: 1.4,
                               ),
                             ),
-                            const SizedBox(height: 14),
+                            const SizedBox(height: 16),
 
-                            // 🔑 Dev Mode Pin Helper (karena email auth Supabase sedang dinonaktifkan)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF8EEF7),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: authBorder.withOpacity(0.5),
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.mark_email_read_outlined,
-                                      size: 16, color: Color(0xFF8A5A82)),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: RichText(
-                                      text: TextSpan(
-                                        style: const TextStyle(
-                                          fontSize: 10,
-                                          color: Color(0xFF555555),
-                                        ),
-                                        children: [
-                                          const TextSpan(
-                                              text: 'PIN Dev: '),
-                                          TextSpan(
-                                            text: _currentPin,
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              color: Color(0xFF8A5A82),
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  GestureDetector(
-                                    onTap: () {
-                                      setState(() {
-                                        _codeController.text = _currentPin;
-                                      });
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF8A5A82),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: const Text(
-                                        'Isi PIN',
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-
-                            // 4 Digit Code Boxes (Screen 3: empty boxes, Screen 4: purple dots)
+                            // Kotak Input OTP Responsif (Mendukung OTP 6 s/d 8 Digit + Paste)
                             GestureDetector(
                               onTap: () => _codeFocusNode.requestFocus(),
                               child: Stack(
+                                alignment: Alignment.center,
                                 children: [
-                                  // Invisible real input
                                   Opacity(
                                     opacity: 0,
                                     child: TextField(
                                       controller: _codeController,
                                       focusNode: _codeFocusNode,
                                       keyboardType: TextInputType.number,
-                                      maxLength: 4,
+                                      maxLength: 8,
                                       inputFormatters: [
                                         FilteringTextInputFormatter.digitsOnly,
                                       ],
                                       onChanged: (_) => setState(() {}),
                                     ),
                                   ),
-                                  // Visible 4 boxes
                                   Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: List.generate(4, (index) {
-                                      final isFilled = index <
-                                          _codeController.text.length;
-                                      final isCurrent = index ==
-                                          _codeController.text.length;
-                                      return Container(
-                                        width: 58,
-                                        height: 58,
-                                        decoration: BoxDecoration(
-                                          color: isFilled
-                                              ? const Color(0xFFFAF6FA)
-                                              : const Color(0xFFFBFBFB),
-                                          borderRadius:
-                                              BorderRadius.circular(12),
-                                          border: Border.all(
-                                            color: isFilled
-                                                ? authBorder
-                                                : (isCurrent
-                                                    ? authBorder
-                                                        .withOpacity(0.6)
-                                                    : const Color(0xFFE8E8E8)),
-                                            width: isFilled ? 1.4 : 1,
+                                    children: List.generate(otpLen, (index) {
+                                      final txt = _codeController.text;
+                                      final isFilled = index < txt.length;
+                                      final isCurrent = index == txt.length;
+                                      return Expanded(
+                                        child: Container(
+                                          height: 50,
+                                          margin: EdgeInsets.only(
+                                            right: index == otpLen - 1 ? 0 : 6,
                                           ),
-                                        ),
-                                        child: Center(
-                                          child: isFilled
-                                              ? Container(
-                                                  width: 14,
-                                                  height: 14,
-                                                  decoration:
-                                                      const BoxDecoration(
-                                                    shape: BoxShape.circle,
-                                                    color: Color(0xFF8A5A82),
-                                                  ),
-                                                )
-                                              : null,
+                                          decoration: BoxDecoration(
+                                            color: isFilled
+                                                ? const Color(0xFFFAF3F9)
+                                                : const Color(0xFFFBFBFB),
+                                            borderRadius: BorderRadius.circular(11),
+                                            border: Border.all(
+                                              color: isFilled
+                                                  ? authBorder
+                                                  : (isCurrent
+                                                      ? authBorder.withOpacity(0.75)
+                                                      : const Color(0xFFE2E2E2)),
+                                              width: isFilled || isCurrent ? 1.5 : 1,
+                                            ),
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: Text(
+                                            isFilled ? txt[index] : '',
+                                            style: const TextStyle(
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.bold,
+                                              color: Color(0xFF4A2545),
+                                            ),
+                                          ),
                                         ),
                                       );
                                     }),
@@ -10760,13 +11086,60 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                                 ],
                               ),
                             ),
-                            const SizedBox(height: 22),
+                            const SizedBox(height: 12),
 
-                            // Button: "Continue" when code is < 4 digits, "Back to Login" when 4 digits are filled
+                            // Baris Tempel Kode & Kirim Ulang OTP
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () async {
+                                    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                                    final digits = (clip?.text ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+                                    if (digits.isNotEmpty) {
+                                      setState(() {
+                                        _codeController.text = digits.length > 8 ? digits.substring(0, 8) : digits;
+                                      });
+                                    }
+                                  },
+                                  icon: const Icon(Icons.content_paste, size: 14, color: Color(0xFF8A5A82)),
+                                  label: const Text(
+                                    'Tempel OTP',
+                                    style: TextStyle(fontSize: 11, color: Color(0xFF8A5A82), fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: (_resendCooldown > 0 || _isLoading)
+                                      ? null
+                                      : () => _handleSendEmail(isResend: true),
+                                  child: Text(
+                                    _resendCooldown > 0
+                                        ? 'Kirim ulang (${_resendCooldown}s)'
+                                        : 'Kirim Ulang OTP',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: _resendCooldown > 0 ? Colors.grey : const Color(0xFF8A5A82),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 18),
+
                             AuthButton(
-                              label: _codeController.text.length >= 4
-                                  ? 'Back to Login'
-                                  : 'Continue',
+                              label: 'Verifikasi Kode OTP',
+                              isLoading: _isVerifying,
                               onPressed: _handleCodeAction,
                             ),
                           ],
@@ -11990,8 +12363,12 @@ class AdminRepository {
           return _insertProductsWithoutIdFallback(items, e2.toString());
         }
       }
-      // Fallback 2: kolom id bertipe UUID / integer
-      if (err1.contains('22P02') || err1.contains('uuid') || err1.contains('integer')) {
+      // Fallback 2: kolom id bertipe UUID / int8 / bigint / integer
+      if (err1.contains('22P02') ||
+          err1.contains('uuid') ||
+          err1.contains('integer') ||
+          err1.contains('bigint') ||
+          err1.contains('int8')) {
         return _insertProductsWithoutIdFallback(items, err1);
       }
       return err1;
@@ -12005,10 +12382,17 @@ class AdminRepository {
     try {
       await supabase
           .from('products')
-          .insert(items.map((p) => p.toBaseJson(includeId: false)).toList());
+          .insert(items.map((p) => p.toJson(includeId: false)).toList());
       return null;
-    } catch (e3) {
-      return '$previousError | $e3';
+    } catch (_) {
+      try {
+        await supabase
+            .from('products')
+            .insert(items.map((p) => p.toBaseJson(includeId: false)).toList());
+        return null;
+      } catch (e3) {
+        return '$previousError | $e3';
+      }
     }
   }
 
@@ -12017,7 +12401,12 @@ class AdminRepository {
   static Future<Map<String, dynamic>> syncAllCatalogToSupabase() async {
     lastProductSyncError = null;
     try {
-      final res = await supabase.from('products').select().order('created_at', ascending: false);
+      dynamic res;
+      try {
+        res = await supabase.from('products').select().order('created_at', ascending: false);
+      } catch (_) {
+        res = await supabase.from('products').select();
+      }
       final dbProducts = (res is List)
           ? res.map((item) => AdminProduct.fromJson(Map<String, dynamic>.from(item))).toList()
           : <AdminProduct>[];
@@ -15925,6 +16314,22 @@ class AdminProfileTab extends StatelessWidget {
             width: double.infinity,
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
+                foregroundColor: primaryPurple,
+                side: const BorderSide(color: primaryPurple),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: () => _showVerifiedChangePasswordDialog(context),
+              icon: const Icon(Icons.lock_reset),
+              label: const Text('Ganti Password Akun Admin'),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
                 foregroundColor: Colors.redAccent,
                 side: const BorderSide(color: Colors.redAccent),
                 padding: const EdgeInsets.symmetric(vertical: 14),
@@ -15932,6 +16337,7 @@ class AdminProfileTab extends StatelessWidget {
               ),
               onPressed: () async {
                 await supabase.auth.signOut();
+                DemoAccount.clear();
                 if (context.mounted) {
                   Navigator.pushAndRemoveUntil(
                     context,
