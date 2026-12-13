@@ -64,6 +64,17 @@ flutter:
     - assets/ikon/
     - assets/promo/
     - assets/barang/
+    - assets/pilih_barang/
+    - assets/katalog/mahar/
+    - assets/katalog/souvenir/
+    - assets/katalog/kotak_cincin/
+    - assets/katalog/hampers/
+    - assets/katalog/seserahan/
+    - assets/katalog_barang/bodycare/
+    - assets/katalog_barang/perhiasan/
+    - assets/katalog_barang/alat_sholat/
+    - assets/katalog_barang/fashion_dan_kain/
+    - assets/katalog_barang/bunga_segar/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

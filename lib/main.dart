@@ -28,7 +28,7 @@ Future<void> main() async {
 const Color pink = Color(0xFFAC579C);
 const Color darkPink = Color(0xFF91485C);
 const Color softPink = Color(0xFFFFF4FC);
-const Color pageBg = Color(0xFFF3F3F3);
+const Color pageBg = Colors.white;
 const Color muted = Color(0xFF888994);
 const Color primaryPurple = Color(0xFF884271);
 
@@ -154,8 +154,11 @@ class _MainScreenState extends State<MainScreen> {
   final List<CartItem> cartItems = [];
   String _selectedCartCategory = 'Semua';
 
-  void _openCategoryInCart(String category) {
+  bool _isBarangCatalog = false;
+
+  void _openCategoryInCart(String category, {bool isBarang = false}) {
     setState(() {
+      _isBarangCatalog = isBarang;
       _selectedCartCategory = category;
       selectedIndex = 1;
     });
@@ -235,11 +238,13 @@ class _MainScreenState extends State<MainScreen> {
       HomePage(
         onAddToCart: (item) => _addToCart(item, navigateToCart: false),
         onBuyNow: (item) => _addToCart(item, navigateToCart: true),
-        onSelectCategory: _openCategoryInCart,
+        onSelectCategory: (cat) => _openCategoryInCart(cat, isBarang: false),
+        onSelectBarangCategory: (cat) => _openCategoryInCart(cat, isBarang: true),
       ),
       CartPage(
         items: cartItems,
         initialCategory: _selectedCartCategory,
+        isBarangCatalog: _isBarangCatalog,
         onCategoryChanged: (cat) {
           setState(() => _selectedCartCategory = cat);
         },
@@ -1861,12 +1866,14 @@ class HomePage extends StatefulWidget {
   final ValueChanged<CartItem> onAddToCart;
   final ValueChanged<CartItem>? onBuyNow;
   final ValueChanged<String>? onSelectCategory;
+  final ValueChanged<String>? onSelectBarangCategory;
 
   const HomePage({
     super.key,
     required this.onAddToCart,
     this.onBuyNow,
     this.onSelectCategory,
+    this.onSelectBarangCategory,
   });
 
   @override
@@ -2131,19 +2138,35 @@ class _HomePageState extends State<HomePage> {
                   final bundlingItems = AdminRepository.products
                       .where((p) => !p.isHidden && p.category == 'Barang bundling')
                       .toList();
+                  const promoOverrides = [
+                    {
+                      'category': 'Seserahan',
+                      'title': 'Seserahan Bodycare',
+                      'price': 'Rp 150.000',
+                      'imageAsset': 'assets/promo/seserahan_bodycare.png',
+                    },
+                    {
+                      'category': 'Hampers',
+                      'title': 'Promo Hampers Bundling Cincin',
+                      'price': 'Rp 350.000',
+                      'imageAsset': 'assets/promo/hampers_bundling_cincin.png',
+                    },
+                  ];
+                  final promoCount = math.min(2, bundlingItems.length);
                   return SizedBox(
                     height: 128,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
-                      itemCount: bundlingItems.length,
+                      itemCount: promoCount,
                       separatorBuilder: (_, __) => const SizedBox(width: 12),
                       itemBuilder: (context, index) {
                         final item = bundlingItems[index];
+                        final promo = promoOverrides[index];
                         return PromoCard(
-                          category: 'Bundling',
-                          title: item.name,
-                          price: 'Rp ${_formatPrice(item.price.toInt())}',
-                          imageAsset: item.imageUrl,
+                          category: promo['category']!,
+                          title: promo['title']!,
+                          price: promo['price']!,
+                          imageAsset: promo['imageAsset']!,
                           onBuy: () => _openBuyPackageSheet(
                             CartItem(
                               name: item.name,
@@ -2166,84 +2189,88 @@ class _HomePageState extends State<HomePage> {
                   final satuanItems = AdminRepository.products
                       .where((p) => !p.isHidden && p.category == 'Barang satuan')
                       .toList();
-                  return SizedBox(
-                    height: 104,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: satuanItems.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 10),
-                      itemBuilder: (context, index) {
-                        final item = satuanItems[index];
-                        return Material(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(14),
-                          elevation: 0,
-                          child: InkWell(
+                  const pilihBarangImages = [
+                    'assets/pilih_barang/Gambar_Alat Sholat.png',
+                    'assets/pilih_barang/Gambar_Bodycare.png',
+                    'assets/pilih_barang/Gambar_Bunga Segar.png',
+                    'assets/pilih_barang/Gambar_Fashion dan Kain.png',
+                    'assets/pilih_barang/Gambar_Perhiasan.png',
+                  ];
+                  const pilihBarangNames = [
+                    'Alat Sholat',
+                    'Bodycare',
+                    'Bunga Segar',
+                    'Fashion dan Kain',
+                    'Perhiasan',
+                  ];
+                  final displayCount = math.min(5, satuanItems.length);
+                  return Row(
+                    children: List.generate(displayCount, (index) {
+                      final item = satuanItems[index];
+                      final displayImage = pilihBarangImages[index];
+                      final displayName = pilihBarangNames[index];
+                      return Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.only(right: index < displayCount - 1 ? 8 : 0),
+                          child: Material(
+                            color: Colors.white,
                             borderRadius: BorderRadius.circular(14),
-                            onTap: () => _openBuyPackageSheet(
-                              CartItem(
-                                name: item.name,
-                                price: 'Rp ${_formatPrice(item.price.toInt())}',
-                                imageAsset: item.imageUrl,
-                                category: 'Barang',
-                              ),
-                            ),
-                            child: Container(
-                              width: 78,
-                              padding: const EdgeInsets.all(6),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: const Color(0xFFEFE4EC)),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withOpacity(0.04),
-                                    blurRadius: 4,
-                                    offset: const Offset(0, 1),
-                                  ),
-                                ],
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Expanded(
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: _buildUniversalImage(
-                                        item.imageUrl,
-                                        width: 60,
-                                        fit: BoxFit.contain,
+                            elevation: 0,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () {
+                                final targetCat = displayName == 'Fashion dan Kain'
+                                    ? 'Fashion & Kain'
+                                    : displayName;
+                                widget.onSelectBarangCategory?.call(targetCat);
+                              },
+                              child: Container(
+                                height: 82,
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(color: const Color(0xFFEFE4EC)),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withOpacity(0.04),
+                                      blurRadius: 4,
+                                      offset: const Offset(0, 1),
+                                    ),
+                                  ],
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Expanded(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: _buildUniversalImage(
+                                          displayImage,
+                                          width: 44,
+                                          fit: BoxFit.contain,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    item.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                      color: Color(0xFF333333),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF333333),
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 1),
-                                  Text(
-                                    'Rp ${_formatPrice(item.price.toInt())}',
-                                    maxLines: 1,
-                                    style: const TextStyle(
-                                      fontSize: 9.5,
-                                      color: darkPink,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                        );
-                      },
-                    ),
+                        ),
+                      );
+                    }),
                   );
                 }),
                 const SizedBox(height: 18),
@@ -5753,6 +5780,7 @@ class CartPage extends StatefulWidget {
   final ValueChanged<String>? onRemove;
   final void Function(CartItem item, int quantity)? onAddPackage;
   final VoidCallback? onOrderSuccess;
+  final bool isBarangCatalog;
 
   const CartPage({
     super.key,
@@ -5764,6 +5792,7 @@ class CartPage extends StatefulWidget {
     this.onRemove,
     this.onAddPackage,
     this.onOrderSuccess,
+    this.isBarangCatalog = false,
   });
 
   @override
@@ -5771,68 +5800,124 @@ class CartPage extends StatefulWidget {
 }
 
 class _CartPageState extends State<CartPage> {
+  static const List<Map<String, String>> _barangCategories = [
+    {'name': 'Bodycare'},
+    {'name': 'Perhiasan'},
+    {'name': 'Alat Sholat'},
+    {'name': 'Fashion & Kain'},
+    {'name': 'Bunga Segar'},
+  ];
+
+  static const List<CartItem> _barangProducts = [
+    // Bodycare
+    CartItem(name: 'COSRX Snail Mucin Essence', price: 'Rp 185.000', imageAsset: 'assets/katalog_barang/bodycare/Cosrx.png', category: 'Bodycare'),
+    CartItem(name: 'Moisturizer Skintific', price: 'Rp 95.000', imageAsset: 'assets/katalog_barang/bodycare/Moisturizer Skintific.png', category: 'Bodycare'),
+    CartItem(name: 'Biore Face Wash', price: 'Rp 40.000', imageAsset: 'assets/katalog_barang/bodycare/Biore Face Wash.png', category: 'Bodycare'),
+    CartItem(name: 'Lotion Hada Labo', price: 'Rp 70.000', imageAsset: 'assets/katalog_barang/bodycare/Lotion Hada Labo.png', category: 'Bodycare'),
+    CartItem(name: 'Lotion Vaseline Aloe Vera', price: 'Rp 50.000', imageAsset: 'assets/katalog_barang/bodycare/Lotion Vaseline Aloe Vera.png', category: 'Bodycare'),
+    CartItem(name: 'Moisturizer Nivea', price: 'Rp 35.000', imageAsset: 'assets/katalog_barang/bodycare/Moisturizer Nivea.png', category: 'Bodycare'),
+    CartItem(name: 'Serum Ordinary', price: 'Rp 130.000', imageAsset: 'assets/katalog_barang/bodycare/Serum Odinary.png', category: 'Bodycare'),
+    CartItem(name: 'Lotion Cerave', price: 'Rp 230.000', imageAsset: 'assets/katalog_barang/bodycare/Lotion Cerave.png', category: 'Bodycare'),
+    // Perhiasan
+    CartItem(name: 'Kalung Berlian Susun Tiga', price: 'Rp 355.000', imageAsset: 'assets/katalog_barang/perhiasan/Kalung Berlian Susun Tiga.png', category: 'Perhiasan'),
+    CartItem(name: 'Cincin Safir Biru', price: 'Rp 220.000', imageAsset: 'assets/katalog_barang/perhiasan/Cincin Safir Biru.png', category: 'Perhiasan'),
+    CartItem(name: 'Gelang Mutiara Bunga', price: 'Rp 275.000', imageAsset: 'assets/katalog_barang/perhiasan/Gelang Mutiara Bunga.png', category: 'Perhiasan'),
+    CartItem(name: 'Anting Rubi Menjunta', price: 'Rp 195.000', imageAsset: 'assets/katalog_barang/perhiasan/Anting Rubi Menjunta.png', category: 'Perhiasan'),
+    CartItem(name: 'Set Gelang & Anting Zamrud', price: 'Rp 565.000', imageAsset: 'assets/katalog_barang/perhiasan/Set Gelang dan Anting Daun Zamrud.png', category: 'Perhiasan'),
+    CartItem(name: 'Set Cincin Solitaire & Anting', price: 'Rp 335.000', imageAsset: 'assets/katalog_barang/perhiasan/Set Cincin Solitaire dan Anting.png', category: 'Perhiasan'),
+    CartItem(name: 'Set Cincin Diamond', price: 'Rp 400.000', imageAsset: 'assets/katalog_barang/perhiasan/Set Cincin Diamond.png', category: 'Perhiasan'),
+    CartItem(name: 'Gelang Emas Ukir Permata', price: 'Rp 380.000', imageAsset: 'assets/katalog_barang/perhiasan/Gelang Emas Ukir Permata.png', category: 'Perhiasan'),
+    // Alat Sholat
+    CartItem(name: 'Sajadah Gulung', price: 'Rp 135.000', imageAsset: 'assets/katalog_barang/alat_sholat/Sajadah Gulung Rp 135.000.png', category: 'Alat Sholat'),
+    CartItem(name: 'Tasbih Mutiara Putih', price: 'Rp 40.000', imageAsset: 'assets/katalog_barang/alat_sholat/Tasbih Mutiara Putih Rp 40.000.png', category: 'Alat Sholat'),
+    CartItem(name: 'Gelang Tasbih', price: 'Rp 45.000', imageAsset: 'assets/katalog_barang/alat_sholat/Gelang Tasbih Rp 45.000.png', category: 'Alat Sholat'),
+    CartItem(name: 'Sarung Motif Songket', price: 'Rp 70.000', imageAsset: 'assets/katalog_barang/alat_sholat/Sarung Motif Songket Rp 70.000.png', category: 'Alat Sholat'),
+    CartItem(name: 'Sajadah Lipat Biru Navy', price: 'Rp 110.000', imageAsset: 'assets/katalog_barang/alat_sholat/Sajadah Lipat Biru Navy Rp 110.000.png', category: 'Alat Sholat'),
+    CartItem(name: 'Mukena Putih Renda', price: 'Rp 230.000', imageAsset: 'assets/katalog_barang/alat_sholat/Mukena Putih Renda Rp 230.000.png', category: 'Alat Sholat'),
+    CartItem(name: 'Peci Hijau Zamrud', price: 'Rp 70.000', imageAsset: 'assets/katalog_barang/alat_sholat/Peci Hijau Zamrud Rp 70.000.png', category: 'Alat Sholat'),
+    CartItem(name: 'Peci Hitam Polos Beludru', price: 'Rp 90.000', imageAsset: 'assets/katalog_barang/alat_sholat/Peci Hitam Polos Beludru Rp 90.000.png', category: 'Alat Sholat'),
+    // Fashion & Kain
+    CartItem(name: 'Rok Biru Motif Emas', price: 'Rp 180.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Rok Biru Motif Emas Rp 180.000.png', category: 'Fashion & Kain'),
+    CartItem(name: 'Gaun Biru Motif Emas', price: 'Rp 210.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Gaun Biru Motif Emas Rp 210.000.png', category: 'Fashion & Kain'),
+    CartItem(name: 'Heels Biru Emas', price: 'Rp 160.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Heels Biru Emas Rp 160.000.png', category: 'Fashion & Kain'),
+    CartItem(name: 'Kain Batik Cap Cokelat', price: 'Rp 70.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Kain Batik Cap Cokelat Rp 70.000.png', category: 'Fashion & Kain'),
+    CartItem(name: 'Kain Rok Lilit Batik Krem', price: 'Rp 190.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Krem Rp 190.000.png', category: 'Fashion & Kain'),
+    CartItem(name: 'Rok Batik Hitam Motif Bunga', price: 'Rp 330.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Rok Batik Hitam Motif Bunga Klasik Rp 330.000.png', category: 'Fashion & Kain'),
+    CartItem(name: 'Kebaya Modern Putih Brokat', price: 'Rp 300.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Krem Brokat Rp 300.000.png', category: 'Fashion & Kain'),
+    CartItem(name: 'Selendang Hijau', price: 'Rp 40.000', imageAsset: 'assets/katalog_barang/fashion_dan_kain/Selendang Hijau Rp 40.000.png', category: 'Fashion & Kain'),
+    // Bunga Segar
+    CartItem(name: 'Buket Mawar Merah Klasik', price: 'Rp 150.000', imageAsset: 'assets/katalog_barang/bunga_segar/Buket Mawar Merah Klasik.png', category: 'Bunga Segar'),
+    CartItem(name: 'Buket Bunga Ungu & Lavender', price: 'Rp 370.000', imageAsset: 'assets/katalog_barang/bunga_segar/Buket Bunga Ungu & Lavender.png', category: 'Bunga Segar'),
+    CartItem(name: 'Buket Bunga Matahari Cerah', price: 'Rp 110.000', imageAsset: 'assets/katalog_barang/bunga_segar/Buket Bunga Matahari (Sunflower) Cerah.png', category: 'Bunga Segar'),
+    CartItem(name: 'Buket Bunga Lily & Mawar Putih', price: 'Rp 70.000', imageAsset: 'assets/katalog_barang/bunga_segar/Buket Bunga Lily & Mawar Putih Rp 70.000.png', category: 'Bunga Segar'),
+    CartItem(name: 'Buket Bunga Krisan', price: 'Rp 160.000', imageAsset: 'assets/katalog_barang/bunga_segar/Buket Bunga Krisan Rp 160.000.png', category: 'Bunga Segar'),
+    CartItem(name: 'Buket Bunga Tulip Warna-Warni', price: 'Rp 130.000', imageAsset: 'assets/katalog_barang/bunga_segar/Buket Bunga Tulip Warna-Warni Rp 130.000.png', category: 'Bunga Segar'),
+    CartItem(name: 'Buket Bunga Hortensia Biru', price: 'Rp 135.000', imageAsset: 'assets/katalog_barang/bunga_segar/Gemini_Generated_Image_3wf92p3wf92p3wf9 1.png', category: 'Bunga Segar'),
+    CartItem(name: 'Buket Mawar Pink Lembut', price: 'Rp 90.000', imageAsset: 'assets/katalog_barang/bunga_segar/Buket Mawar Pink Lembut Rp 90.000.png', category: 'Bunga Segar'),
+  ];
+
   static const List<CartItem> _products = [
     // ── 1. SESERAHAN (Isi Sebelumnya + Tambahan Lengkap) ────────────────────
     CartItem(
       name: 'Seserahan Alat Sholat',
       price: 'Rp 230.000',
-      imageAsset: 'assets/barang/alatsholat.png',
+      imageAsset: 'assets/katalog/seserahan/Seseraham_kain.png',
       category: 'Seserahan',
       description: 'Set seserahan alat sholat elegan siap hantaran',
     ),
     CartItem(
       name: 'Seserahan Sepatu dan Tas',
       price: 'Rp 370.000',
-      imageAsset: 'assets/ikon/ikonseserahan.png',
+      imageAsset: 'assets/katalog/seserahan/Seserahan_alat_mandi.png',
       category: 'Seserahan',
       description: 'Hantaran eksklusif sepatu dan tas pesta',
     ),
     CartItem(
       name: 'Seserahan Pernikahan Aesthetic',
       price: 'Rp 150.000',
-      imageAsset: 'assets/promo/promoseserahan.png',
+      imageAsset: 'assets/katalog/seserahan/Seserahan_alat_sholat.png',
       category: 'Seserahan',
       description: 'Rangkaian seserahan pernikahan tema aesthetic modern',
     ),
     CartItem(
       name: 'Paket Perlengkapan Sholat',
       price: 'Rp 320.000',
-      imageAsset: 'assets/barang/seserahan_sholat.png',
+      imageAsset: 'assets/katalog/seserahan/Seserahan_alat_sholat2.png',
       category: 'Seserahan',
       description: 'Mukena, sajadah, Al-Qur\'an, dan tasbih',
     ),
     CartItem(
       name: 'Paket Skincare dan Makeup',
       price: 'Rp 450.000',
-      imageAsset: 'assets/barang/seserahan_skincare.png',
+      imageAsset: 'assets/katalog/seserahan/Seserahan_makanan.png',
       category: 'Seserahan',
       description: 'Rangkaian skincare wajah & perlengkapan makeup pilihan',
     ),
     CartItem(
       name: 'Paket Tas, Sepatu & Sandal',
       price: 'Rp 580.000',
-      imageAsset: 'assets/barang/seserahan_tas_sepatu.png',
+      imageAsset: 'assets/katalog/seserahan/Seserahan_sepatu.png',
       category: 'Seserahan',
       description: 'Paket lengkap tas, sepatu pesta, dan sandal cantik',
     ),
     CartItem(
       name: 'Paket Pakaian dan Lingerie',
       price: 'Rp 490.000',
-      imageAsset: 'assets/barang/seserahan_pakaian.png',
+      imageAsset: 'assets/katalog/seserahan/Seserahan_skincare.png',
       category: 'Seserahan',
       description: 'Set pakaian formal, busana harian, dan lingerie elegan',
     ),
     CartItem(
       name: 'Paket Perlengkapan Mandi & Tubuh',
       price: 'Rp 285.000',
-      imageAsset: 'assets/barang/seserahan_mandi.png',
+      imageAsset: 'assets/katalog/seserahan/Sesesrahan_kalung.png',
       category: 'Seserahan',
       description: 'Sabun, body lotion, lulur, dan perlengkapan mandi premium',
     ),
     CartItem(
       name: 'Paket Kue, Buah & Makanan Tradisional',
       price: 'Rp 340.000',
-      imageAsset: 'assets/barang/seserahan_kue_buah.png',
+      imageAsset: 'assets/katalog/seserahan/Seseraham_kain.png',
       category: 'Seserahan',
       description: 'Aneka kue hantaran, buah segar, dan makanan tradisional',
     ),
@@ -5862,56 +5947,56 @@ class _CartPageState extends State<CartPage> {
     CartItem(
       name: 'Hampers Pernikahan Premium',
       price: 'Rp 350.000',
-      imageAsset: 'assets/ikon/ikonhampers.png',
+      imageAsset: 'assets/katalog/hampers/Hampers Kue Kering_Cokelat.png',
       category: 'Hampers',
       description: 'Hampers pernikahan elegan untuk keluarga & kerabat',
     ),
     CartItem(
       name: 'Hampers Bunga Segar',
       price: 'Rp 230.000',
-      imageAsset: 'assets/barang/bungasegar.png',
+      imageAsset: 'assets/katalog/hampers/Hampers_Aromaterapi.png',
       category: 'Hampers',
       description: 'Rangkaian hampers dengan buket bunga segar pilihan',
     ),
     CartItem(
       name: 'Hampers Perawatan Diri',
       price: 'Rp 140.000',
-      imageAsset: 'assets/barang/bodylotion.png',
+      imageAsset: 'assets/katalog/hampers/Hampers_Buah.png',
       category: 'Hampers',
       description: 'Set hampers bodycare harian yang lembut & harum',
     ),
     CartItem(
       name: 'Hampers Makanan',
       price: 'Rp 245.000',
-      imageAsset: 'assets/barang/hampers_makanan.png',
+      imageAsset: 'assets/katalog/hampers/Hampers_Kue Kering.png',
       category: 'Hampers',
       description: 'Kue kering, cokelat premium, teh, dan kopi pilihan',
     ),
     CartItem(
       name: 'Hampers Perawatan & Aromaterapi',
       price: 'Rp 275.000',
-      imageAsset: 'assets/barang/hampers_aromaterapi.png',
+      imageAsset: 'assets/katalog/hampers/Hampers_Kue Kering_Jus.png',
       category: 'Hampers',
       description: 'Lilin aromaterapi, sabun artisan, dan parfum eksklusif',
     ),
     CartItem(
       name: 'Hampers Orang Tua / Mertua',
       price: 'Rp 420.000',
-      imageAsset: 'assets/barang/hampers_ortu.png',
+      imageAsset: 'assets/katalog/hampers/Hampers_Snack_Gelas.png',
       category: 'Hampers',
       description: 'Bingkisan istimewa & elegan khusus orang tua / mertua',
     ),
     CartItem(
       name: 'Hampers Bridesmaid & Groomsmen',
       price: 'Rp 195.000',
-      imageAsset: 'assets/barang/hampers_bridesmaid.png',
+      imageAsset: 'assets/katalog/hampers/Hampers_Snack_Madu.png',
       category: 'Hampers',
       description: 'Hadiah spesial untuk bridesmaid dan groomsmen',
     ),
     CartItem(
       name: 'Hampers Anniversary & Pasca Nikah',
       price: 'Rp 360.000',
-      imageAsset: 'assets/barang/hampers_anniversary.png',
+      imageAsset: 'assets/katalog/hampers/Hampers_Snack_Tumblr.png',
       category: 'Hampers',
       description: 'Kado romantis untuk anniversary atau hadiah pasca pernikahan',
     ),
@@ -5920,49 +6005,49 @@ class _CartPageState extends State<CartPage> {
     CartItem(
       name: 'Mahar Akrilik Premium',
       price: 'Rp 450.000',
-      imageAsset: 'assets/ikon/ikonmahar.png',
+      imageAsset: 'assets/katalog/mahar/Mahar_Al-Qur\'an CoverBlush Pink.png',
       category: 'Mahar',
       description: 'Wadah mahar akrilik transparan dengan dekorasi bunga',
     ),
     CartItem(
       name: 'Mahar Seperangkat Alat Sholat',
       price: 'Rp 320.000',
-      imageAsset: 'assets/barang/alatsholat.png',
+      imageAsset: 'assets/katalog/mahar/Mahar_Kalung Emas.png',
       category: 'Mahar',
       description: 'Mahar seperangkat alat sholat berhias elegan',
     ),
     CartItem(
       name: 'Mahar Uang Dekorasi',
       price: 'Rp 380.000',
-      imageAsset: 'assets/barang/mahar_uang.png',
+      imageAsset: 'assets/katalog/mahar/Mahar_Kalung Liontin Ukir Emas.png',
       category: 'Mahar',
       description: 'Frame uang, dekorasi uang tunai bentuk bunga / kipas',
     ),
     CartItem(
       name: 'Mahar Logam Mulia / Emas',
       price: 'Rp 490.000',
-      imageAsset: 'assets/barang/mahar_emas.png',
+      imageAsset: 'assets/katalog/mahar/Mahar_Logam Mulia (1g).png',
       category: 'Mahar',
       description: 'Kotak mahar eksklusif untuk logam mulia & perhiasan',
     ),
     CartItem(
       name: 'Mahar Alat Sholat Eksklusif',
       price: 'Rp 350.000',
-      imageAsset: 'assets/barang/seserahan_sholat.png',
+      imageAsset: 'assets/katalog/mahar/Mahar_Mukena LipatBlush Pink.png',
       category: 'Mahar',
       description: 'Dekorasi mahar alat sholat lengkap dalam baki hias',
     ),
     CartItem(
       name: 'Mahar Al-Qur\'an dengan Hiasan',
       price: 'Rp 310.000',
-      imageAsset: 'assets/barang/mahar_alquran.png',
+      imageAsset: 'assets/katalog/mahar/Mahar_SajadahBlush Pink.png',
       category: 'Mahar',
       description: 'Al-Qur\'an cantik dengan hiasan bunga & kotak pelindung',
     ),
     CartItem(
       name: 'Custom Mahar Sesuai Request',
       price: 'Rp 420.000',
-      imageAsset: 'assets/barang/mahar_custom.png',
+      imageAsset: 'assets/katalog/mahar/Mahar_Set Perlengkapan Sholat.png',
       category: 'Mahar',
       description: 'Custom tulisan nama pasangan, tanggal akad & warna tema',
     ),
@@ -5971,42 +6056,42 @@ class _CartPageState extends State<CartPage> {
     CartItem(
       name: 'Kotak Cincin Kayu Rustic',
       price: 'Rp 125.000',
-      imageAsset: 'assets/ikon/ikonkotakcincin.png',
+      imageAsset: 'assets/katalog/kotak_cincin/Kotak Cincin_Akrilik.png',
       category: 'Kotak Cincin',
       description: 'Kotak cincin kayu alami gaya rustic estetik',
     ),
     CartItem(
       name: 'Set Cincin & Kotak Beludru',
       price: 'Rp 3.000.000',
-      imageAsset: 'assets/barang/cincin.png',
+      imageAsset: 'assets/katalog/kotak_cincin/Kotak Cincin_Bulat Etnik.png',
       category: 'Kotak Cincin',
       description: 'Paket cincin pernikahan lengkap dengan kotak beludru',
     ),
     CartItem(
       name: 'Kotak Cincin Akad Nikah',
       price: 'Rp 145.000',
-      imageAsset: 'assets/barang/kotak_cincin_akad.png',
+      imageAsset: 'assets/katalog/kotak_cincin/Kotak Cincin_Hexagon.png',
       category: 'Kotak Cincin',
       description: 'Wadah cincin akad nikah untuk satu atau sepasang cincin',
     ),
     CartItem(
       name: 'Kotak Cincin Tunangan / Lamaran',
       price: 'Rp 135.000',
-      imageAsset: 'assets/barang/kotak_cincin_lamaran.png',
+      imageAsset: 'assets/katalog/kotak_cincin/Kotak Cincin_Kayu Geser.png',
       category: 'Kotak Cincin',
       description: 'Desain manis khusus momen tunangan dan lamaran',
     ),
     CartItem(
       name: 'Kotak Cincin Beludru, Kayu & Akrilik',
       price: 'Rp 165.000',
-      imageAsset: 'assets/barang/kotak_cincin_akad.png',
+      imageAsset: 'assets/katalog/kotak_cincin/Kotak Cincin_Kayu Klasik.png',
       category: 'Kotak Cincin',
       description: 'Pilihan bahan premium beludru, kayu, atau akrilik bening',
     ),
     CartItem(
       name: 'Kotak Cincin Engraving Nama & Inisial',
       price: 'Rp 190.000',
-      imageAsset: 'assets/barang/kotak_cincin_engraving.png',
+      imageAsset: 'assets/katalog/kotak_cincin/Kotak Cincin_Kulit.png',
       category: 'Kotak Cincin',
       description: 'Kotak cincin custom ukiran nama & inisial (engraving)',
     ),
@@ -6022,14 +6107,14 @@ class _CartPageState extends State<CartPage> {
     CartItem(
       name: 'Souvenir Pernikahan Eksklusif',
       price: 'Rp 95.000',
-      imageAsset: 'assets/ikon/ikonsouvenir.png',
+      imageAsset: 'assets/katalog/souvenir/Souvenir_Handuk Kecil.png',
       category: 'Souvenir',
       description: 'Souvenir eksklusif kemasan cantik untuk tamu VIP',
     ),
     CartItem(
       name: 'Souvenir Mini Skincare Set',
       price: 'Rp 110.000',
-      imageAsset: 'assets/barang/facialwash.png',
+      imageAsset: 'assets/katalog/souvenir/Souvenir_Keychain Mutiara.png',
       category: 'Souvenir',
       description: 'Paket souvenir mini skincare praktis & bermanfaat',
     ),
@@ -6057,7 +6142,7 @@ class _CartPageState extends State<CartPage> {
     CartItem(
       name: 'Souvenir Custom Nama & Tanggal',
       price: 'Rp 20.000',
-      imageAsset: 'assets/barang/souvenir_custom.png',
+      imageAsset: 'assets/katalog/souvenir/Souvenir_Kipas Lipat.png',
       category: 'Souvenir',
       description: 'Stiker, pouch, atau sabun custom nama pengantin & tanggal',
     ),
@@ -6397,7 +6482,9 @@ class _CartPageState extends State<CartPage> {
             .where((p) => !p.isHidden)
             .map((p) => p.toCartItem())
             .toList();
-        final sourceProducts = liveCatalog.isNotEmpty ? liveCatalog : _products;
+        final sourceProducts = widget.isBarangCatalog
+            ? _barangProducts
+            : (liveCatalog.isNotEmpty ? liveCatalog : _products);
         final visibleProducts = sourceProducts.where((product) {
           final matchesCategory =
               _selectedCategory == 'Semua' || product.category == _selectedCategory;
@@ -6407,7 +6494,9 @@ class _CartPageState extends State<CartPage> {
           return matchesCategory && matchesSearch;
         }).toList();
 
-        return Column(
+        return Container(
+      color: Colors.white,
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildHeader(),
@@ -6415,92 +6504,8 @@ class _CartPageState extends State<CartPage> {
           child: CustomScrollView(
             physics: const ClampingScrollPhysics(),
             slivers: [
-              SliverToBoxAdapter(child: _buildCartItemsList()),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                  child: Row(
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _selectedCategory == 'Semua'
-                                ? 'Pilih Tambahan Paket'
-                                : 'Kategori $_selectedCategory (${visibleProducts.length})',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.bold,
-                              color: darkPink,
-                            ),
-                          ),
-                          if (_categorySubtitles.containsKey(_selectedCategory)) ...[
-                            const SizedBox(height: 2),
-                            SizedBox(
-                              width: 210,
-                              child: Text(
-                                _categorySubtitles[_selectedCategory]!,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 9.5,
-                                  color: muted,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const Spacer(),
-                      Container(
-                        height: 32,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          border: Border.all(color: const Color(0xFFD8C8D4)),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: _selectedCategory,
-                            icon: const Icon(
-                              Icons.keyboard_arrow_down,
-                              size: 16,
-                            ),
-                            style: const TextStyle(
-                              color: Colors.black,
-                              fontSize: 10,
-                            ),
-                            items: const [
-                              'Semua',
-                              'Seserahan',
-                              'Hampers',
-                              'Mahar',
-                              'Kotak Cincin',
-                              'Souvenir',
-                              'Barang',
-                            ]
-                                .map((category) {
-                                  return DropdownMenuItem(
-                                    value: category,
-                                    child: Text(category),
-                                  );
-                                })
-                                .toList(),
-                            onChanged: (category) {
-                              if (category != null) {
-                                _setCategory(category);
-                              }
-                            },
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
                 sliver: SliverGrid(
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 2,
@@ -6509,7 +6514,70 @@ class _CartPageState extends State<CartPage> {
                     childAspectRatio: 0.72,
                   ),
                   delegate: SliverChildBuilderDelegate((context, index) {
-                    final product = visibleProducts[index];
+                    final rawProduct = visibleProducts[index];
+                    const katalogAssets = {
+                      'Seserahan': [
+                        'assets/katalog/seserahan/Seseraham_kain.png',
+                        'assets/katalog/seserahan/Seserahan_alat_mandi.png',
+                        'assets/katalog/seserahan/Seserahan_alat_sholat.png',
+                        'assets/katalog/seserahan/Seserahan_alat_sholat2.png',
+                        'assets/katalog/seserahan/Seserahan_makanan.png',
+                        'assets/katalog/seserahan/Seserahan_sepatu.png',
+                        'assets/katalog/seserahan/Seserahan_skincare.png',
+                        'assets/katalog/seserahan/Sesesrahan_kalung.png',
+                      ],
+                      'Hampers': [
+                        'assets/katalog/hampers/Hampers Kue Kering_Cokelat.png',
+                        'assets/katalog/hampers/Hampers_Aromaterapi.png',
+                        'assets/katalog/hampers/Hampers_Buah.png',
+                        'assets/katalog/hampers/Hampers_Kue Kering.png',
+                        'assets/katalog/hampers/Hampers_Kue Kering_Jus.png',
+                        'assets/katalog/hampers/Hampers_Snack_Gelas.png',
+                        'assets/katalog/hampers/Hampers_Snack_Madu.png',
+                        'assets/katalog/hampers/Hampers_Snack_Tumblr.png',
+                      ],
+                      'Mahar': [
+                        'assets/katalog/mahar/Mahar_Al-Qur\'an CoverBlush Pink.png',
+                        'assets/katalog/mahar/Mahar_Kalung Emas.png',
+                        'assets/katalog/mahar/Mahar_Kalung Liontin Ukir Emas.png',
+                        'assets/katalog/mahar/Mahar_Logam Mulia (1g).png',
+                        'assets/katalog/mahar/Mahar_Mukena LipatBlush Pink.png',
+                        'assets/katalog/mahar/Mahar_SajadahBlush Pink.png',
+                        'assets/katalog/mahar/Mahar_Set Perlengkapan Sholat.png',
+                        'assets/katalog/mahar/Mahar_Tasbih MutiaraBlush Pink.png',
+                      ],
+                      'Kotak Cincin': [
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Akrilik.png',
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Bulat Etnik.png',
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Hexagon.png',
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Kayu Geser.png',
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Kayu Klasik.png',
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Kulit.png',
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Penyangga Bunga.png',
+                        'assets/katalog/kotak_cincin/Kotak Cincin_Velvet.png',
+                      ],
+                      'Souvenir': [
+                        'assets/katalog/souvenir/Souvenir_Handuk Kecil.png',
+                        'assets/katalog/souvenir/Souvenir_Keychain Mutiara.png',
+                        'assets/katalog/souvenir/Souvenir_Kipas Lipat.png',
+                        'assets/katalog/souvenir/Souvenir_Lilin Aromaterapi_Blush Rose_.png',
+                        'assets/katalog/souvenir/Souvenir_Pembatas Buku (Bookmark).png',
+                        'assets/katalog/souvenir/Souvenir_Pengharum Ruangan.png',
+                        'assets/katalog/souvenir/Souvenir_Pouch Serut Blush Pink.png',
+                        'assets/katalog/souvenir/Souvenir_Set Piring.png',
+                      ],
+                    };
+                    final catAssets = katalogAssets[rawProduct.category];
+                    final product = catAssets == null
+                        ? rawProduct
+                        : CartItem(
+                            name: rawProduct.name,
+                            price: rawProduct.price,
+                            imageAsset: catAssets[index % catAssets.length],
+                            category: rawProduct.category,
+                            description: rawProduct.description,
+                            quantity: rawProduct.quantity,
+                          );
                     final matchingItems = widget.items.where(
                       (item) => item.name == product.name,
                     );
@@ -6525,6 +6593,7 @@ class _CartPageState extends State<CartPage> {
         ),
         _buildCheckoutBar(context),
       ],
+    ),
     );
       },
     );
@@ -6632,75 +6701,77 @@ class _CartPageState extends State<CartPage> {
 
           const SizedBox(height: 12),
 
-          // 3. Kategori Produk dengan Ikon Bulat Nyaman Dipandang & Jelas
-          SizedBox(
-            height: 76,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: _categories.map((category) {
-                final name = category['name']!;
-                final isSelected = _selectedCategory == name;
-
-                return Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      if (_selectedCategory == name) {
-                        _setCategory('Semua');
-                      } else {
-                        _setCategory(name);
-                      }
-                    },
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          width: 46,
-                          height: 46,
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Colors.white,
-                            border: Border.all(
-                              color: isSelected ? darkPink : Colors.white.withOpacity(0.85),
-                              width: isSelected ? 2.2 : 1.2,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: isSelected
-                                    ? darkPink.withOpacity(0.3)
-                                    : Colors.black.withOpacity(0.06),
-                                blurRadius: isSelected ? 6 : 4,
-                                offset: const Offset(0, 2),
-                              ),
-                            ],
-                          ),
-                          child: ClipOval(
-                            child: Image.asset(
-                              category['image']!,
-                              fit: BoxFit.contain,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-                            color: isSelected ? darkPink : const Color(0xFF352B34),
-                          ),
-                        ),
-                      ],
+          // 3. Dropdown Kategori & Ikon Keranjang
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.05),
+                      blurRadius: 4,
+                      offset: const Offset(0, 2),
                     ),
+                  ],
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: (widget.isBarangCatalog ? _barangCategories : _categories)
+                            .any((c) => c['name'] == _selectedCategory)
+                        ? _selectedCategory
+                        : null,
+                    hint: const Text(
+                      'Kategori',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xFF2C2C2C),
+                      ),
+                    ),
+                    icon: const Padding(
+                      padding: EdgeInsets.only(left: 12),
+                      child: Icon(
+                        Icons.keyboard_arrow_down,
+                        color: Color(0xFF2C2C2C),
+                        size: 20,
+                      ),
+                    ),
+                    dropdownColor: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    items: (widget.isBarangCatalog ? _barangCategories : _categories).map((category) {
+                      final name = category['name']!;
+                      return DropdownMenuItem<String>(
+                        value: name,
+                        child: Text(
+                          name,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: Color(0xFF2C2C2C),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                    onChanged: (val) {
+                      if (val != null) _setCategory(val);
+                    },
                   ),
-                );
-              }).toList(),
-            ),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(right: 4),
+                child: Icon(
+                  Icons.shopping_cart_outlined,
+                  color: Colors.white,
+                  size: 24,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -6726,20 +6797,15 @@ class _CartPageState extends State<CartPage> {
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFFF0E4EE)),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.04),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
                     ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(13),
-                      child: _buildUniversalImage(
-                        product.imageAsset ?? '',
-                        fit: BoxFit.cover,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: _buildUniversalImage(
+                          product.imageAsset ?? '',
+                          fit: BoxFit.contain,
+                        ),
                       ),
                     ),
                   ),
@@ -6751,8 +6817,8 @@ class _CartPageState extends State<CartPage> {
                       ? GestureDetector(
                           onTap: () => _openSheetForProduct(product),
                           child: Container(
-                            width: 26,
-                            height: 26,
+                            width: 32,
+                            height: 32,
                             decoration: const BoxDecoration(
                               color: darkPink,
                               shape: BoxShape.circle,
@@ -6768,7 +6834,7 @@ class _CartPageState extends State<CartPage> {
                               child: Icon(
                                 Icons.add,
                                 color: Colors.white,
-                                size: 17,
+                                size: 20,
                               ),
                             ),
                           ),
@@ -13041,11 +13107,7 @@ class _AdminOrdersTabState extends State<AdminOrdersTab> {
     IconData statusIcon;
     switch (order.status) {
       case 'Selesai':
-        statusColor = Colors.green;
-        statusIcon = Icons.check_circle;
-        break;
-      case 'Siap Diambil':
-      case 'Dikirim':
+        statusColor = Colors.blue.shade700;
         statusColor = Colors.blue.shade700;
         statusIcon = isPickup ? Icons.storefront : Icons.local_shipping;
         break;
